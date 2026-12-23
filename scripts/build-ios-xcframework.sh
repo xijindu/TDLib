@@ -4,9 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD_REPO="${TD_REPO:-https://github.com/tdlib/td.git}"
 TD_COMMIT="${TD_COMMIT:-master}"
-OPENSSL_SRC_DIR="${OPENSSL_SRC_DIR:-/Users/ieb/Vibe/Nagram-iOS/submodules/openssl}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.3.2}"
-OPENSSL_TARBALL="${OPENSSL_TARBALL:-$OPENSSL_SRC_DIR/openssl-$OPENSSL_VERSION.tar.gz}"
 OPENSSL_URL="${OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz}"
 MIN_IOS="${MIN_IOS:-13.0}"
 BUILD_ROOT="${BUILD_ROOT:-$ROOT/build/ios-min$MIN_IOS}"
@@ -16,14 +14,11 @@ ZIP="$OUT_DIR/ios.xcframework.zip"
 UPSTREAM_TD_SRC="$BUILD_ROOT/upstream-td"
 TD_SRC="${TD_SRC:-$UPSTREAM_TD_SRC}"
 GENERATED_TD_SRC="$BUILD_ROOT/td-src"
+OPENSSL_TARBALL="${OPENSSL_TARBALL:-$BUILD_ROOT/downloads/openssl-$OPENSSL_VERSION.tar.gz}"
 TD_VERSION=""
 
 ensure_openssl_tarball() {
-  if [[ -f "$OPENSSL_TARBALL" ]]; then
-    return
-  fi
   mkdir -p "$BUILD_ROOT/downloads"
-  OPENSSL_TARBALL="$BUILD_ROOT/downloads/openssl-$OPENSSL_VERSION.tar.gz"
   if [[ ! -f "$OPENSSL_TARBALL" ]]; then
     echo "==> Downloading OpenSSL $OPENSSL_VERSION"
     curl -fsSL "$OPENSSL_URL" -o "$OPENSSL_TARBALL"

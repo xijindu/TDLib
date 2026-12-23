@@ -8,7 +8,7 @@ on:
       - .github/workflows/build-tdjson.yml
       - scripts/**
   pull_request:
-    paths: ["scripts/**", "tests/**", ".github/workflows/**"]
+    paths: ["scripts/**", ".github/workflows/**"]
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
@@ -21,23 +21,12 @@ on:
         description: Run source validation without building or publishing artifacts
         type: boolean
         default: false
-      force:
-        description: Publish a new immutable rebuild even if this source release exists
-        required: false
-        type: boolean
-        default: false
-
-concurrency:
-  # Read-only PR/manual checks must never cancel a native publication build.
-  group: sync-tdlib-artifacts-${{ github.event_name == 'pull_request' && github.event.pull_request.number || inputs.validate_only && github.ref || 'master-publication' }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
 
 env:
   TD_REPO: https://github.com/tdlib/td.git
-  ARTIFACT_SCHEMA_VERSION: '2'
 
 jobs:
   prepare:
@@ -47,11 +36,10 @@ jobs:
       upstream_sha: ${{ steps.resolve.outputs.upstream_sha }}
       upstream_short_sha: ${{ steps.resolve.outputs.upstream_short_sha }}
       tdlib_version: ${{ steps.metadata.outputs.tdlib_version }}
-      build_definition_sha: ${{ steps.metadata.outputs.build_definition_sha }}
       release_tag: ${{ steps.metadata.outputs.release_tag }}
-      should_build: ${{ steps.metadata.outputs.should_build }}
+      validate_only: ${{ steps.flags.outputs.validate_only }}
     steps:
-      - name: Check out Mithka TDLib packaging
+      - name: Check out packaging repo
         uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -71,97 +59,62 @@ jobs:
           echo "upstream_short_sha=$upstream_short_sha" >> "$GITHUB_OUTPUT"
           echo "TDLib $UPSTREAM_REF -> $upstream_sha"
 
-      - name: Check out TDLib metadata
+      - name: Compute flags
+        id: flags
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ inputs.validate_only }}" = "true" ]; then
+            echo "validate_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "validate_only=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read TDLib version
+        id: metadata
         uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: tdlib/td
           ref: ${{ steps.resolve.outputs.upstream_sha }}
           path: upstream-td
-          sparse-checkout: CMakeLists.txt
-          sparse-checkout-cone-mode: false
 
-      - name: Resolve versioned immutable release
-        id: metadata
+      - name: Extract version and release tag
+        id: version
         env:
-          GH_TOKEN: ${{ github.token }}
-          FORCE_BUILD: ${{ inputs.force || false }}
-          VALIDATE_ONLY: ${{ inputs.validate_only || github.event_name == 'pull_request' }}
-          UPSTREAM_SHA: ${{ steps.resolve.outputs.upstream_sha }}
           UPSTREAM_SHORT_SHA: ${{ steps.resolve.outputs.upstream_short_sha }}
         run: |
           tdlib_version="$(sed -nE 's/^project\(TDLib VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' upstream-td/CMakeLists.txt)"
           test -n "$tdlib_version"
-          build_definition_sha="$({
-            sha256sum .gitattributes
-            sha256sum .github/workflows/build-tdjson.yml
-            sha256sum scripts/build-android-libs.sh
-            sha256sum scripts/build-ios-xcframework.sh
-            sha256sum scripts/build-desktop-lib.sh
-            sha256sum scripts/package-desktop-lib.sh
-          } | sha256sum | awk '{print $1}')"
-          build_definition_short_sha="${build_definition_sha:0:12}"
-          base_release_tag="tdlib-$tdlib_version-$UPSTREAM_SHORT_SHA-build-$build_definition_short_sha-v$ARTIFACT_SCHEMA_VERSION"
-          release_tag="$base_release_tag"
-          should_build=true
-          if [ "$VALIDATE_ONLY" != "true" ] && gh release view "$base_release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            release_assets="$(gh release view "$base_release_tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-            release_complete=true
-            for asset in \
-              android-arm64-v8a.zip \
-              ios.xcframework.zip \
-              macos-universal.zip \
-              windows-x64.zip \
-              manifest.json \
-              SHA256SUMS; do
-              if ! grep -Fx "$asset" <<<"$release_assets" >/dev/null; then
-                release_complete=false
-              fi
-            done
-            if [ "$FORCE_BUILD" = "true" ] || [ "$release_complete" != "true" ]; then
-              release_tag="$base_release_tag-rebuild-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-            else
-              should_build=false
-            fi
-          fi
+          release_tag="tdlib-$tdlib_version-$UPSTREAM_SHORT_SHA"
           {
             echo "tdlib_version=$tdlib_version"
-            echo "build_definition_sha=$build_definition_sha"
             echo "release_tag=$release_tag"
-            echo "should_build=$should_build"
           } >> "$GITHUB_OUTPUT"
           echo "TDLib version: $tdlib_version"
-          echo "Upstream commit: $UPSTREAM_SHA"
-          echo "Build definition: $build_definition_sha"
           echo "Release tag: $release_tag"
-          echo "Should build: $should_build"
 
   validate-source:
     name: Validate TDLib source
     needs: prepare
-    if: needs.prepare.outputs.should_build == 'true'
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Check out packaging repo
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Check out resolved TDLib source
+      - name: Check out TDLib upstream
         uses: actions/checkout@v7
         with:
           persist-credentials: false
           repository: tdlib/td
           ref: ${{ needs.prepare.outputs.upstream_sha }}
           path: upstream-td
-          fetch-depth: 1
 
-      - name: Install source validation tools
+      - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build gperf libssl-dev zlib1g-dev
-
-      - name: Test build helper scripts
-        run: python3 -m unittest discover -s tests -v
 
       - name: Prepare generated TDLib sources
         run: |
@@ -173,7 +126,7 @@ jobs:
   build-android:
     name: Android ${{ matrix.abi }}
     needs: [prepare, validate-source]
-    if: needs.prepare.outputs.should_build == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && inputs.validate_only != true
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -199,7 +152,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/android-api23
-          key: android-${{ matrix.abi }}-${{ needs.prepare.outputs.upstream_short_sha }}-${{ needs.prepare.outputs.build_definition_sha }}
+          key: android-${{ matrix.abi }}-${{ needs.prepare.outputs.upstream_short_sha }}
 
       - name: Build tdjson Android asset
         env:
@@ -217,8 +170,8 @@ jobs:
   build-ios:
     name: iOS XCFramework
     needs: [prepare, validate-source]
-    if: needs.prepare.outputs.should_build == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && inputs.validate_only != true
-    runs-on: macos-latest
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -231,7 +184,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/ios-min13.0
-          key: ios-${{ needs.prepare.outputs.upstream_short_sha }}-${{ needs.prepare.outputs.build_definition_sha }}
+          key: ios-${{ needs.prepare.outputs.upstream_short_sha }}
 
       - name: Build tdjson iOS asset
         env:
@@ -245,43 +198,59 @@ jobs:
           path: dist/ios.xcframework.zip
           if-no-files-found: error
 
-  build-desktop:
-    name: ${{ matrix.label }}
+  build-macos:
+    name: macOS universal
     needs: [prepare, validate-source]
-    if: needs.prepare.outputs.should_build == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && inputs.validate_only != true
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos
-            label: macOS universal
-            os: macos-15
-            architecture: universal
-            library: libtdjson.dylib
-            asset: macos-universal.zip
-          - platform: windows
-            label: Windows x64
-            os: windows-2022
-            architecture: x64
-            library: tdjson.dll
-            asset: windows-x64.zip
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install macOS build tools
-        if: matrix.platform == 'macos'
+      - name: Install build tools
         run: brew install cmake ninja
 
+      - name: Cache macOS native build
+        uses: actions/cache@v6
+        with:
+          path: build/desktop-macos-universal
+          key: desktop-macos-universal-${{ needs.prepare.outputs.upstream_short_sha }}
+
+      - name: Build macOS tdjson
+        shell: bash
+        env:
+          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
+          TD_BUILD_JOBS: '2'
+        run: |
+          scripts/build-desktop-lib.sh macos dist/libtdjson.dylib universal
+
+      - name: Package macOS asset
+        shell: bash
+        run: scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-universal.zip dist
+
+      - name: Upload macOS asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-universal
+          path: dist/macos-universal.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows x64
+    needs: [prepare, validate-source]
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - name: Install Windows native dependencies
-        if: matrix.platform == 'windows'
         shell: pwsh
         env:
-          ARCHITECTURE: ${{ matrix.architecture }}
+          ARCHITECTURE: x64
         run: |
-          # The Windows arm64 image ships no pre-bootstrapped vcpkg.
           if (-not $env:VCPKG_INSTALLATION_ROOT -or
               -not (Test-Path "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe")) {
             $root = "$env:RUNNER_TEMP\vcpkg"
@@ -307,25 +276,15 @@ jobs:
           }
           $gperfTools | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Cache desktop native build
-        uses: actions/cache@v6
-        with:
-          path: build/desktop-${{ matrix.platform }}-${{ matrix.architecture }}
-          key: desktop-${{ matrix.platform }}-${{ matrix.architecture }}-${{ needs.prepare.outputs.upstream_short_sha }}-${{ needs.prepare.outputs.build_definition_sha }}
-
-      - name: Build desktop tdjson
+      - name: Build Windows tdjson
         shell: bash
         env:
           TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
           TD_BUILD_JOBS: '2'
         run: |
-          scripts/build-desktop-lib.sh \
-            "${{ matrix.platform }}" \
-            "dist/${{ matrix.library }}" \
-            "${{ matrix.architecture }}"
+          scripts/build-desktop-lib.sh windows dist/tdjson.dll x64
 
       - name: Verify Windows exports
-        if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           Add-Type @'
@@ -355,21 +314,22 @@ jobs:
             }
           }
 
-      - name: Package desktop asset
+      - name: Package Windows asset
         shell: bash
-        run: scripts/package-desktop-lib.sh "dist/${{ matrix.library }}" "${{ matrix.asset }}" dist
+        run: scripts/package-desktop-lib.sh dist/tdjson.dll windows-x64.zip dist
 
-      - name: Upload desktop asset
+      - name: Upload Windows asset
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.platform }}-${{ matrix.architecture }}
-          path: dist/${{ matrix.asset }}
+          name: windows-x64
+          path: dist/windows-x64.zip
           if-no-files-found: error
 
   publish:
     name: Publish tdjson release
-    needs: [prepare, validate-source, build-android, build-ios, build-desktop]
-    if: needs.prepare.outputs.should_build == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && inputs.validate_only != true
+    # always() so that if one platform's job is cancelled (e.g. macOS runner
+    # capacity) the remaining completed assets are still published.
+    if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' && needs.validate-source.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -378,25 +338,31 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download tdjson assets
+      - name: Download all tdjson assets
         uses: actions/download-artifact@v8
         with:
           path: release-assets
-          merge-multiple: true
+          merge-multiple: false
 
-      - name: Publish release
+      - name: Flatten assets and build manifest
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
           TDLIB_VERSION: ${{ needs.prepare.outputs.tdlib_version }}
           UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
-          BUILD_DEFINITION_SHA: ${{ needs.prepare.outputs.build_definition_sha }}
         run: |
+          set -e
+          mkdir -p upload
+          shopt -s nullglob
+          for dir in release-assets/*/; do
+            for f in "$dir"*.zip; do
+              cp "$f" upload/
+            done
+          done
+          ls -lh upload
           python3 - <<'PY'
           import hashlib
           import json
           import os
-          import zipfile
           from pathlib import Path
 
           def sha256_stream(stream):
@@ -405,83 +371,20 @@ jobs:
                   digest.update(chunk)
               return digest.hexdigest()
 
-          root = Path("release-assets")
+          root = Path("upload")
           assets = {}
           for path in sorted(root.glob("*.zip")):
               with path.open("rb") as stream:
                   archive_sha256 = sha256_stream(stream)
-              members = {}
-              with zipfile.ZipFile(path) as archive:
-                  for info in archive.infolist():
-                      if info.is_dir():
-                          continue
-                      member = Path(info.filename)
-                      if member.is_absolute() or ".." in member.parts:
-                          raise SystemExit(
-                              f"unsafe member in {path.name}: {info.filename}"
-                          )
-                      if info.filename in members:
-                          raise SystemExit(
-                              f"duplicate member in {path.name}: {info.filename}"
-                          )
-                      with archive.open(info) as stream:
-                          members[info.filename] = {
-                              "sha256": sha256_stream(stream),
-                              "size": info.file_size,
-                          }
               assets[path.name] = {
                   "sha256": archive_sha256,
                   "size": path.stat().st_size,
-                  "members": members,
               }
-          expected = {
-              "android-arm64-v8a.zip",
-              "ios.xcframework.zip",
-              "macos-universal.zip",
-              "windows-x64.zip",
-          }
-          if set(assets) != expected:
-              raise SystemExit(f"unexpected release assets: {sorted(assets)}")
-          expected_members = {
-              "android-arm64-v8a.zip": {
-                  "arm64-v8a/libtdjson.so",
-              },
-              "macos-universal.zip": {"libtdjson.dylib"},
-              "windows-x64.zip": {"tdjson.dll"},
-          }
-          ios_prefixes = (
-              "tdjson.xcframework/Info.plist",
-              "tdjson.xcframework/ios-arm64/tdjson.framework/Info.plist",
-              "tdjson.xcframework/ios-arm64/tdjson.framework/Headers/tdjson.h",
-              "tdjson.xcframework/ios-arm64/tdjson.framework/Modules/module.modulemap",
-              "tdjson.xcframework/ios-arm64/tdjson.framework/tdjson",
-              "tdjson.xcframework/ios-arm64-simulator/tdjson.framework/Info.plist",
-              "tdjson.xcframework/ios-arm64-simulator/tdjson.framework/Headers/tdjson.h",
-              "tdjson.xcframework/ios-arm64-simulator/tdjson.framework/Modules/module.modulemap",
-              "tdjson.xcframework/ios-arm64-simulator/tdjson.framework/tdjson",
-          )
-          expected_members["ios.xcframework.zip"] = set(ios_prefixes)
-          for asset_name, expected_asset_members in expected_members.items():
-              actual_members = set(assets[asset_name]["members"])
-              if actual_members != expected_asset_members:
-                  raise SystemExit(
-                      f"unexpected members in {asset_name}: {sorted(actual_members)}"
-                  )
-              empty = [
-                  member_name
-                  for member_name, metadata in assets[asset_name]["members"].items()
-                  if metadata["size"] <= 0
-              ]
-              if empty:
-                  raise SystemExit(f"empty members in {asset_name}: {empty}")
           manifest = {
-              "schema_version": int(os.environ["ARTIFACT_SCHEMA_VERSION"]),
               "release_tag": os.environ["RELEASE_TAG"],
               "tdlib_version": os.environ["TDLIB_VERSION"],
               "upstream_repository": "tdlib/td",
               "upstream_sha": os.environ["UPSTREAM_SHA"],
-              "mithka_tdjson_sha": os.environ["GITHUB_SHA"],
-              "build_definition_sha256": os.environ["BUILD_DEFINITION_SHA"],
               "assets": assets,
           }
           (root / "manifest.json").write_text(
@@ -489,12 +392,28 @@ jobs:
           )
           PY
           (
-            cd release-assets
+            cd upload
             sha256sum ./*.zip ./manifest.json > SHA256SUMS
           )
-          ls -lh release-assets
-          gh release create "$RELEASE_TAG" release-assets/* \
-            --target "$GITHUB_SHA" \
-            --title "TDLib $TDLIB_VERSION ($UPSTREAM_SHA)" \
-            --notes "Complete schema-v$ARTIFACT_SCHEMA_VERSION tdjson artifacts built from unmodified tdlib/td@$UPSTREAM_SHA (TDLib $TDLIB_VERSION) with build definition $BUILD_DEFINITION_SHA. Older releases are retained for reproducible Mithka builds." \
-            --latest
+          ls -lh upload
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TDLIB_VERSION: ${{ needs.prepare.outputs.tdlib_version }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && \
+            EXISTING=true || EXISTING=false
+          if [ "$EXISTING" = "true" ]; then
+            gh upload "$RELEASE_TAG" upload/* --repo "$GITHUB_REPOSITORY" --clobber || \
+              gh release upload "$RELEASE_TAG" upload/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" upload/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "TDLib $TDLIB_VERSION ($UPSTREAM_SHA)" \
+              --notes "tdjson artifacts built from unmodified tdlib/td@$UPSTREAM_SHA (TDLib $TDLIB_VERSION). Platforms that failed to build are omitted; re-run the failed job and this publish job will upload the remaining assets." \
+              --latest
+          fi

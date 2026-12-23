@@ -1,93 +1,37 @@
-# Mithka Native TDLib Artifacts
+# TDLib Prebuilt Artifacts
 
-This repository hosts prebuilt native `tdjson` artifacts used by Mithka. Every
-artifact is built directly from an unmodified upstream `tdlib/td` commit; this
-repository contains no TDLib patches or build-time source modifications.
+This repository builds and publishes prebuilt native `tdjson` binaries from
+the unmodified upstream `tdlib/td` repository for four platforms:
 
-The main Mithka app repository contains the Flutter app and its Dart TDLib
-adapter. This repository exists only to build and publish platform-specific
-TDLib binaries without putting large native binaries in the app checkout.
-
-## Release Assets
-
-Current app setup expects:
-
-- `android-arm64-v8a.zip`
-- `ios.xcframework.zip`
-- `macos-universal.zip`
-- `windows-x64.zip`
-- `manifest.json`
-- `SHA256SUMS`
-
-Each Android zip contains its ABI directory at the root:
-
-```text
-arm64-v8a/
-  libtdjson.so
-```
-
-The iOS zip should contain `tdjson.xcframework` at its root:
-
-```text
-tdjson.xcframework/
-  Info.plist
-  ios-arm64/
-  ios-arm64-simulator/
-```
-
-Each desktop zip contains one runtime library at its root:
-
-```text
-libtdjson.dylib
-tdjson.dll
-```
-
-`manifest.json` records the exact upstream commit, the
-packaging-workflow commit, build definition digest, archive digests, and digest
-of every packaged file. `SHA256SUMS` provides a standard checksum list for all
-release files.
+| Platform | Runner | Asset | Contents |
+| --- | --- | --- | --- |
+| Android (arm64-v8a) | `ubuntu-latest` | `android-arm64-v8a.zip` | `arm64-v8a/libtdjson.so` |
+| iOS (device + simulator) | `macos-15` | `ios.xcframework.zip` | `tdjson.xcframework/` |
+| macOS (universal arm64+x86_64) | `macos-15` | `macos-universal.zip` | `libtdjson.dylib` |
+| Windows (x64) | `windows-2022` | `windows-x64.zip` | `tdjson.dll` |
 
 ## Automated Builds
 
-`.github/workflows/build-tdjson.yml` resolves the current `tdlib/td` `master`
-commit (or a manually supplied ref), reads the TDLib version from upstream,
-validates that the official source configures and prepares generated files, and
-publishes an immutable release tagged
-`tdlib-<version>-<sha12>-build-<build-sha12>-v<schema>` only when that exact
-upstream source and build definition do not already have a complete release.
+`.github/workflows/build-tdjson.yml` runs on:
 
-The workflow runs on pushes to `master` that touch the build scripts or
-workflow, on pull requests for read-only validation, daily on a schedule, and
-on manual request. Pull requests and manual `validate_only: true` runs execute
-only read-only validation. Native artifact publication remains restricted to
-canonical `master`.
+- pushes to `master` that touch the build scripts or workflow
+- pull requests (read-only validation only)
+- a daily schedule
+- manual dispatch with a configurable upstream TDLib ref
 
-The release publishes all assets consumed by the Mithka app CI (the complete
-list above). Mithka pins this exact release tag, so historical app builds keep
-using their original TDLib binaries. Releases are never deleted by the build
-workflow. A manual `force=true` run publishes a separate
-`-rebuild-<run-id>-<attempt>` release instead of replacing the original
-artifacts.
+Each platform builds independently. If one platform's job fails or is
+cancelled (for example due to limited macOS runner capacity), the `publish`
+job still runs and uploads whichever platform assets were produced. Re-running
+the failed job afterwards lets the publish step upload the missing asset to
+the same release.
 
-## Telegram TgVoip iOS
-
-`.github/workflows/build-tgvoip-ios.yml` builds the same `TgVoipWebrtc` Bazel
-target used by the official Telegram iOS client. It publishes an immutable,
-non-latest release tagged `tgvoip-telegram-ios-<sha12>` with this asset:
-
-```text
-tgvoip-ios.xcframework.zip
-```
-
-The workflow is manual because the Mithka app pins the full release URL. Run it
-with `telegram_ref=master` for the current official client commit, or provide an
-exact Telegram iOS commit for a reproducible rebuild.
+Releases are tagged `tdlib-<version>-<upstream-sha12>` and always contain a
+`manifest.json` and `SHA256SUMS` alongside the platform zips.
 
 ## Local Builds
 
-`TD_COMMIT` defaults to upstream `master`; set it to a full TDLib commit for a
-reproducible local build. Published releases always use the full commit resolved
-by the workflow.
+`TD_COMMIT` defaults to upstream `master`; set it to a full TDLib commit for
+a reproducible local build.
 
 ### Android
 
@@ -95,7 +39,8 @@ by the workflow.
 scripts/build-android-libs.sh arm64-v8a
 ```
 
-The script writes `dist/android-<abi>.zip`.
+Writes `dist/android-arm64-v8a.zip`. Requires the Android NDK
+(`ANDROID_NDK_HOME`).
 
 ### iOS
 
@@ -103,24 +48,25 @@ The script writes `dist/android-<abi>.zip`.
 scripts/build-ios-xcframework.sh
 ```
 
-To package an existing framework instead:
+Writes `dist/ios.xcframework.zip`. Requires Xcode on macOS.
+
+### macOS
 
 ```sh
-scripts/package-ios-xcframework.sh /path/to/tdjson.xcframework
+scripts/build-desktop-lib.sh macos dist/libtdjson.dylib universal
+scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-universal.zip dist
 ```
 
-Then upload `dist/ios.xcframework.zip` to a GitHub Release.
-
-### Desktop
+### Windows
 
 ```sh
-scripts/build-desktop-lib.sh macos dist/libtdjson.dylib
 scripts/build-desktop-lib.sh windows dist/tdjson.dll x64
-scripts/package-desktop-lib.sh \
-  dist/libtdjson.dylib macos-universal.zip dist
+scripts/package-desktop-lib.sh dist/tdjson.dll windows-x64.zip dist
 ```
+
+Requires `VCPKG_INSTALLATION_ROOT` pointing at a vcpkg checkout.
 
 ## License
 
 TDLib is developed by Telegram and distributed under its upstream license.
-This repository only packages the native `tdjson` binary for Mithka builds.
+This repository only packages the native `tdjson` binary.
