@@ -171,7 +171,9 @@ jobs:
     name: iOS XCFramework
     needs: [prepare, validate-source]
     if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
-    runs-on: macos-15
+    # macos-13 is the Intel pool; arm64 macOS runners (macos-14/15) are
+    # severely capacity-limited on free plans and get cancelled while queued.
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v7
         with:
@@ -202,7 +204,8 @@ jobs:
     name: macOS universal
     needs: [prepare, validate-source]
     if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
-    runs-on: macos-15
+    # Intel pool; arm64 runners get cancelled due to capacity limits.
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v7
         with:
