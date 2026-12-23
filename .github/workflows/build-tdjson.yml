@@ -35,8 +35,8 @@ jobs:
     outputs:
       upstream_sha: ${{ steps.resolve.outputs.upstream_sha }}
       upstream_short_sha: ${{ steps.resolve.outputs.upstream_short_sha }}
-      tdlib_version: ${{ steps.metadata.outputs.tdlib_version }}
-      release_tag: ${{ steps.metadata.outputs.release_tag }}
+      tdlib_version: ${{ steps.version.outputs.tdlib_version }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
       validate_only: ${{ steps.flags.outputs.validate_only }}
     steps:
       - name: Check out packaging repo
@@ -344,8 +344,7 @@ jobs:
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && \
             EXISTING=true || EXISTING=false
           if [ "$EXISTING" = "true" ]; then
-            gh upload "$RELEASE_TAG" upload/* --repo "$GITHUB_REPOSITORY" --clobber || \
-              gh release upload "$RELEASE_TAG" upload/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$RELEASE_TAG" upload/* --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$RELEASE_TAG" upload/* \
               --repo "$GITHUB_REPOSITORY" \
