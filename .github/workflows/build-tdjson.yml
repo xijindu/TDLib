@@ -167,77 +167,10 @@ jobs:
           path: dist/android-${{ matrix.abi }}.zip
           if-no-files-found: error
 
-  build-ios:
-    name: iOS XCFramework
-    needs: [prepare, validate-source]
-    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
-    # macos-13 is the Intel pool; arm64 macOS runners (macos-14/15) are
-    # severely capacity-limited on free plans and get cancelled while queued.
-    runs-on: macos-13
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install build tools
-        run: brew install cmake ninja
-
-      - name: Cache iOS native build
-        uses: actions/cache@v6
-        with:
-          path: build/ios-min13.0
-          key: ios-${{ needs.prepare.outputs.upstream_short_sha }}
-
-      - name: Build tdjson iOS asset
-        env:
-          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
-        run: scripts/build-ios-xcframework.sh
-
-      - name: Upload iOS asset
-        uses: actions/upload-artifact@v7
-        with:
-          name: ios
-          path: dist/ios.xcframework.zip
-          if-no-files-found: error
-
-  build-macos:
-    name: macOS universal
-    needs: [prepare, validate-source]
-    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
-    # Intel pool; arm64 runners get cancelled due to capacity limits.
-    runs-on: macos-13
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install build tools
-        run: brew install cmake ninja
-
-      - name: Cache macOS native build
-        uses: actions/cache@v6
-        with:
-          path: build/desktop-macos-universal
-          key: desktop-macos-universal-${{ needs.prepare.outputs.upstream_short_sha }}
-
-      - name: Build macOS tdjson
-        shell: bash
-        env:
-          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
-          TD_BUILD_JOBS: '2'
-        run: |
-          scripts/build-desktop-lib.sh macos dist/libtdjson.dylib universal
-
-      - name: Package macOS asset
-        shell: bash
-        run: scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-universal.zip dist
-
-      - name: Upload macOS asset
-        uses: actions/upload-artifact@v7
-        with:
-          name: macos-universal
-          path: dist/macos-universal.zip
-          if-no-files-found: error
+  # iOS and macOS builds are intentionally not part of CI: macOS hosted runners
+  # are capacity-limited on free plans and get cancelled while queued.
+  # Build them locally on a Mac with scripts/build-ios-xcframework.sh and
+  # scripts/build-desktop-lib.sh, then upload the zips to the release manually.
 
   build-windows:
     name: Windows x64
@@ -330,8 +263,9 @@ jobs:
 
   publish:
     name: Publish tdjson release
-    # always() so that if one platform's job is cancelled (e.g. macOS runner
-    # capacity) the remaining completed assets are still published.
+    # always() so that if one platform's job is cancelled, the remaining
+    # completed assets are still published.
+    needs: [prepare, validate-source, build-android, build-windows]
     if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' && needs.validate-source.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
