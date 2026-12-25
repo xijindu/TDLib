@@ -2,15 +2,15 @@
 set -euo pipefail
 
 if [[ "$#" -lt 2 || "$#" -gt 3 ]]; then
-  echo "usage: $0 <macos|windows> OUTPUT_LIBRARY [ARCHITECTURE]" >&2
+  echo "usage: $0 <linux|macos|windows> OUTPUT_LIBRARY [ARCHITECTURE]" >&2
   exit 2
 fi
 
 PLATFORM="$1"
 OUTPUT_LIBRARY="$2"
 ARCHITECTURE="${3:-}"
-# Windows builds one architecture at a time and is compiled on a runner of
-# that architecture; macOS is always a fat arm64+x86_64 library.
+# Each platform builds one architecture at a time on a runner of that
+# architecture; macOS is arm64-only (Apple Silicon).
 case "$PLATFORM" in
   windows)
     ARCHITECTURE="${ARCHITECTURE:-x64}"
@@ -19,10 +19,17 @@ case "$PLATFORM" in
       exit 2
     fi
     ;;
+  linux)
+    ARCHITECTURE="${ARCHITECTURE:-x64}"
+    if [[ "$ARCHITECTURE" != "x64" ]]; then
+      echo "error: unsupported $PLATFORM architecture: $ARCHITECTURE" >&2
+      exit 2
+    fi
+    ;;
   macos)
-    ARCHITECTURE="${ARCHITECTURE:-universal}"
-    if [[ "$ARCHITECTURE" != universal ]]; then
-      echo "error: macOS tdjson is always universal, got: $ARCHITECTURE" >&2
+    ARCHITECTURE="${ARCHITECTURE:-arm64}"
+    if [[ "$ARCHITECTURE" != "arm64" ]]; then
+      echo "error: macOS tdjson is always arm64, got: $ARCHITECTURE" >&2
       exit 2
     fi
     ;;
@@ -35,6 +42,8 @@ esac
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD_REPO="${TD_REPO:-https://github.com/tdlib/td.git}"
 TD_COMMIT="${TD_COMMIT:-master}"
+OPENSSL_VERSION="${OPENSSL_VERSION:-3.3.2}"
+MACOS_MIN_VERSION="${MACOS_MIN_VERSION:-14.0}"
 BUILD_ROOT="${BUILD_ROOT:-$ROOT/build/desktop-$PLATFORM-$ARCHITECTURE}"
 TD_SOURCE="$BUILD_ROOT/td"
 TD_BUILD="$BUILD_ROOT/td-build"
@@ -55,59 +64,74 @@ prepare_td_source() {
 }
 
 build_macos_openssl() {
-  local openssl_version="3.3.2"
-  local openssl_root="$BUILD_ROOT/openssl-$openssl_version"
+  local openssl_root="$BUILD_ROOT/openssl-$OPENSSL_VERSION"
   local openssl_source="$openssl_root/source"
-  local openssl_universal="$openssl_root/universal"
+  local openssl_prefix="$openssl_root/arm64"
 
-  if [[ -s "$openssl_universal/lib/libssl.a" && \
-        -s "$openssl_universal/lib/libcrypto.a" ]]; then
-    echo "==> Reusing universal OpenSSL $openssl_version"
+  if [[ -s "$openssl_prefix/lib/libssl.a" && \
+        -s "$openssl_prefix/lib/libcrypto.a" ]]; then
+    echo "==> Reusing OpenSSL $OPENSSL_VERSION for macOS arm64"
     return
   fi
 
   mkdir -p "$openssl_root"
   if [[ ! -f "$openssl_root/source.tar.gz" ]]; then
     curl -fsSL \
-      "https://github.com/openssl/openssl/releases/download/openssl-$openssl_version/openssl-$openssl_version.tar.gz" \
+      "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" \
       -o "$openssl_root/source.tar.gz"
   fi
-  rm -rf "$openssl_source" "$openssl_root/arm64" \
-    "$openssl_root/x86_64" "$openssl_universal"
+  rm -rf "$openssl_source" "$openssl_prefix"
   mkdir -p "$openssl_source"
   tar xzf "$openssl_root/source.tar.gz" -C "$openssl_source" \
     --strip-components=1
 
-  for architecture in arm64 x86_64; do
-    local target="darwin64-${architecture}-cc"
-    local prefix="$openssl_root/$architecture"
-    echo "==> Building OpenSSL $openssl_version for macOS $architecture"
-    (
-      cd "$openssl_source"
-      make clean >/dev/null 2>&1 || true
-      ./Configure "$target" no-shared no-tests no-apps no-docs \
-        "-mmacosx-version-min=10.15" --prefix="$prefix" --libdir=lib
-      make -j"${TD_BUILD_JOBS:-2}" build_libs
-      make install_dev
-    )
-  done
-
-  mkdir -p "$openssl_universal/lib"
-  cp -R "$openssl_root/arm64/include" "$openssl_universal/include"
-  lipo -create \
-    "$openssl_root/arm64/lib/libssl.a" \
-    "$openssl_root/x86_64/lib/libssl.a" \
-    -output "$openssl_universal/lib/libssl.a"
-  lipo -create \
-    "$openssl_root/arm64/lib/libcrypto.a" \
-    "$openssl_root/x86_64/lib/libcrypto.a" \
-    -output "$openssl_universal/lib/libcrypto.a"
+  echo "==> Building OpenSSL $OPENSSL_VERSION for macOS arm64"
+  (
+    cd "$openssl_source"
+    ./Configure darwin64-arm64-cc no-shared no-tests no-apps no-docs \
+      "-mmacosx-version-min=$MACOS_MIN_VERSION" --prefix="$openssl_prefix" --libdir=lib
+    make -j"${TD_BUILD_JOBS:-2}" build_libs
+    make install_dev
+  )
 }
 
-# The COFF machine field as hex (8664 = x64, aa64 = ARM64). It follows the
-# "PE\0\0" signature, whose offset the DOS header stores at 0x3c. Every runner
-# this builds on is little-endian, which is what lets od read the fields
-# directly as words.
+build_linux_openssl() {
+  local openssl_root="$BUILD_ROOT/openssl-$OPENSSL_VERSION"
+  local openssl_source="$openssl_root/source"
+  local openssl_prefix="$openssl_root/linux-$ARCHITECTURE"
+  local target="linux-x86_64"
+
+  if [[ -s "$openssl_prefix/lib/libssl.a" && \
+        -s "$openssl_prefix/lib/libcrypto.a" ]]; then
+    echo "==> Reusing static OpenSSL $OPENSSL_VERSION for Linux $ARCHITECTURE"
+    return
+  fi
+
+  mkdir -p "$openssl_root"
+  if [[ ! -f "$openssl_root/source.tar.gz" ]]; then
+    curl -fsSL \
+      "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" \
+      -o "$openssl_root/source.tar.gz"
+  fi
+  rm -rf "$openssl_source" "$openssl_prefix"
+  mkdir -p "$openssl_source"
+  tar xzf "$openssl_root/source.tar.gz" -C "$openssl_source" \
+    --strip-components=1
+
+  echo "==> Building OpenSSL $OPENSSL_VERSION for Linux $ARCHITECTURE"
+  (
+    cd "$openssl_source"
+    ./Configure "$target" no-shared no-tests no-apps no-docs \
+      -fPIC --prefix="$openssl_prefix" --libdir=lib
+    make -j"${TD_BUILD_JOBS:-2}" build_libs
+    make install_dev
+  )
+}
+
+# The COFF machine field as hex (8664 = x64). It follows the "PE\0\0"
+# signature, whose offset the DOS header stores at 0x3c. Every runner this
+# builds on is little-endian, which is what lets od read the fields directly
+# as words.
 pe_machine_type() {
   local library="$1"
   local pe_offset signature
@@ -136,11 +160,9 @@ verify_library() {
         grep " $symbol$" <<<"$symbols" >/dev/null
       done
       test "$(lipo -archs "$library" | tr ' ' '\n' | sort | tr '\n' ' ')" = \
-        "arm64 x86_64 "
-      for architecture in arm64 x86_64; do
-        otool -D -arch "$architecture" "$library" | \
-          grep -Fx '@rpath/libtdjson.dylib' >/dev/null
-      done
+        "arm64 "
+      otool -D -arch arm64 "$library" | \
+        grep -Fx '@rpath/libtdjson.dylib' >/dev/null
       if otool -L "$library" | grep -Eq '/opt/homebrew|/usr/local'; then
         otool -L "$library" >&2
         return 1
@@ -156,6 +178,35 @@ verify_library() {
         return 1
       fi
       ;;
+    linux)
+      local elf_magic elf_class elf_machine soname
+      elf_magic="$(od -An -tx1 -N 4 "$library" | tr -d '[:space:]')"
+      elf_class="$(od -An -tu1 -j 4 -N 1 "$library" | tr -d '[:space:]')"
+      elf_machine="$(od -An -tu2 -j 18 -N 2 "$library" | tr -d '[:space:]')"
+      if [[ "$elf_magic" != 7f454c46 || "$elf_class" != 2 || "$elf_machine" != 62 ]]; then
+        echo "error: $library is not an ELF64 x86-64 image (magic=$elf_magic class=$elf_class machine=$elf_machine)" >&2
+        return 1
+      fi
+      soname="$(patchelf --print-soname "$library")"
+      if [[ "$soname" != "libtdjson.so" ]]; then
+        echo "error: expected SONAME libtdjson.so, got: $soname" >&2
+        return 1
+      fi
+      symbols="$(nm -D --defined-only "$library")"
+      for symbol in \
+        td_create_client_id \
+        td_send \
+        td_receive \
+        td_execute \
+        td_set_log_message_callback; do
+        grep " $symbol$" <<<"$symbols" >/dev/null
+      done
+      if ldd "$library" | grep -Eq 'libssl|libcrypto'; then
+        echo "error: $library dynamically links OpenSSL" >&2
+        ldd "$library" >&2
+        return 1
+      fi
+      ;;
   esac
 }
 
@@ -163,19 +214,33 @@ prepare_td_source
 rm -rf "$TD_BUILD"
 
 case "$PLATFORM" in
+  linux)
+    build_linux_openssl
+    openssl_prefix="$BUILD_ROOT/openssl-$OPENSSL_VERSION/linux-$ARCHITECTURE"
+    cmake -S "$TD_SOURCE" -B "$TD_BUILD" -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DTD_ENABLE_LTO=OFF \
+      -DOPENSSL_USE_STATIC_LIBS=TRUE \
+      -DOPENSSL_INCLUDE_DIR="$openssl_prefix/include" \
+      -DOPENSSL_SSL_LIBRARY="$openssl_prefix/lib/libssl.a" \
+      -DOPENSSL_CRYPTO_LIBRARY="$openssl_prefix/lib/libcrypto.a"
+    cmake --build "$TD_BUILD" --target tdjson \
+      --parallel "${TD_BUILD_JOBS:-2}"
+    built_library="$(find "$TD_BUILD" -type f -name 'libtdjson.so*' -print -quit)"
+    ;;
   macos)
     build_macos_openssl
-    openssl_universal="$BUILD_ROOT/openssl-3.3.2/universal"
+    openssl_prefix="$BUILD_ROOT/openssl-$OPENSSL_VERSION/arm64"
     macos_sdk="$(xcrun --sdk macosx --show-sdk-path)"
     cmake -S "$TD_SOURCE" -B "$TD_BUILD" -G Ninja \
       -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_OSX_ARCHITECTURES='arm64;x86_64' \
-      -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15 \
+      -DCMAKE_OSX_ARCHITECTURES=arm64 \
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN_VERSION" \
       -DTD_ENABLE_LTO=OFF \
       -DOPENSSL_USE_STATIC_LIBS=TRUE \
-      -DOPENSSL_INCLUDE_DIR="$openssl_universal/include" \
-      -DOPENSSL_SSL_LIBRARY="$openssl_universal/lib/libssl.a" \
-      -DOPENSSL_CRYPTO_LIBRARY="$openssl_universal/lib/libcrypto.a" \
+      -DOPENSSL_INCLUDE_DIR="$openssl_prefix/include" \
+      -DOPENSSL_SSL_LIBRARY="$openssl_prefix/lib/libssl.a" \
+      -DOPENSSL_CRYPTO_LIBRARY="$openssl_prefix/lib/libcrypto.a" \
       -DZLIB_INCLUDE_DIR="$macos_sdk/usr/include" \
       -DZLIB_LIBRARY="$macos_sdk/usr/lib/libz.tbd"
     cmake --build "$TD_BUILD" --target tdjson \
@@ -186,9 +251,8 @@ case "$PLATFORM" in
     : "${VCPKG_INSTALLATION_ROOT:?VCPKG_INSTALLATION_ROOT is required on Windows}"
     vcpkg_toolchain="$(cygpath -m "$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake")"
     cmake_architecture=x64
-    # GitHub's windows-11-arm image moved from Visual Studio 2022 to Visual
-    # Studio 2026 in September 2026, so the generator has to follow whichever
-    # Visual Studio generation the runner image provides.
+    # Newer GitHub Windows runner images may provide Visual Studio 2026
+    # instead of Visual Studio 2022, so follow whichever generation exists.
     vs_generator='Visual Studio 17 2022'
     if [[ -d "$(cygpath -u 'C:\Program Files\Microsoft Visual Studio\18')" ]]; then
       vs_generator='Visual Studio 18 2026'
@@ -212,6 +276,10 @@ fi
 cp "$built_library" "$OUTPUT_LIBRARY"
 if [[ "$PLATFORM" == macos ]]; then
   install_name_tool -id '@rpath/libtdjson.dylib' "$OUTPUT_LIBRARY"
+elif [[ "$PLATFORM" == linux ]]; then
+  # TDLib sets a versioned SOVERSION; normalize it so the single packaged
+  # libtdjson.so can be linked against and loaded without extra symlinks.
+  patchelf --set-soname libtdjson.so "$OUTPUT_LIBRARY"
 fi
 verify_library "$OUTPUT_LIBRARY"
 echo "Built $PLATFORM $ARCHITECTURE tdjson: $OUTPUT_LIBRARY"

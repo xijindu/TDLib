@@ -6,7 +6,7 @@ TD_REPO="${TD_REPO:-https://github.com/tdlib/td.git}"
 TD_COMMIT="${TD_COMMIT:-master}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.3.2}"
 OPENSSL_URL="${OPENSSL_URL:-https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz}"
-MIN_IOS="${MIN_IOS:-13.0}"
+MIN_IOS="${MIN_IOS:-15.0}"
 BUILD_ROOT="${BUILD_ROOT:-$ROOT/build/ios-min$MIN_IOS}"
 OUT_DIR="$ROOT/dist"
 XCFRAMEWORK="$OUT_DIR/tdjson.xcframework"
@@ -70,18 +70,14 @@ build_openssl() {
   tar -xzf "$OPENSSL_TARBALL" -C "$BUILD_ROOT/$name/openssl-src"
 
   pushd "$src" >/dev/null
-  export CROSS_COMPILE=""
-  CROSS_TOP="$(xcode-select --print-path)/Platforms/iPhoneOS.platform/Developer"
-  export CROSS_TOP
-  export CROSS_SDK="iPhoneOS.sdk"
-  if [[ "$name" == *simulator ]]; then
-    CROSS_TOP="$(xcode-select --print-path)/Platforms/iPhoneSimulator.platform/Developer"
-    export CROSS_TOP
-    export CROSS_SDK="iPhoneSimulator.sdk"
+  local min_flag="-mios-version-min=$MIN_IOS"
+  if [[ "$name" == *simulator* ]]; then
+    min_flag="-mios-simulator-version-min=$MIN_IOS"
   fi
-  ./Configure "$target" no-shared no-asm no-tests "--prefix=$out"
-  make -j"$(sysctl -n hw.ncpu)"
-  make install_sw
+  ./Configure "$target" no-shared no-asm no-tests no-apps no-docs \
+    "$min_flag" "--prefix=$out" --libdir=lib
+  make -j"${TD_BUILD_JOBS:-$(sysctl -n hw.ncpu)}" build_libs
+  make install_dev
   popd >/dev/null
 }
 
@@ -89,7 +85,6 @@ build_tdjson_slice() {
   local name="$1"
   local sdk="$2"
   local arch="$3"
-  local platform="$4"
   local openssl="$BUILD_ROOT/$name/openssl"
   local td_build="$BUILD_ROOT/$name/td"
   local framework="$BUILD_ROOT/$name/tdjson.framework"
@@ -102,7 +97,6 @@ build_tdjson_slice() {
     -DCMAKE_OSX_SYSROOT="$sdk" \
     -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MIN_IOS" \
-    -DCMAKE_XCODE_ATTRIBUTE_SUPPORTED_PLATFORMS="$platform" \
     -DOPENSSL_FOUND=1 \
     -DOPENSSL_CRYPTO_LIBRARY="$openssl/lib/libcrypto.a" \
     -DOPENSSL_SSL_LIBRARY="$openssl/lib/libssl.a" \
@@ -130,7 +124,7 @@ build_tdjson_slice() {
   <key>CFBundleExecutable</key>
   <string>tdjson</string>
   <key>CFBundleIdentifier</key>
-  <string>ad.neko.tdjson</string>
+  <string>io.github.xijindu.tdlib</string>
   <key>CFBundleName</key>
   <string>tdjson</string>
   <key>CFBundlePackageType</key>
@@ -170,14 +164,14 @@ cmake -S "$GENERATED_TD_SRC" -B "$BUILD_ROOT/native-generate" -G Ninja \
 cmake --build "$BUILD_ROOT/native-generate"
 
 build_openssl ios-arm64 ios64-xcrun
-build_tdjson_slice ios-arm64 iphoneos arm64 iphoneos
+build_tdjson_slice ios-arm64 iphoneos arm64
 
-build_openssl ios-arm64_x86_64-simulator iossimulator-arm64-xcrun
-build_tdjson_slice ios-arm64_x86_64-simulator iphonesimulator arm64 iphonesimulator
+build_openssl ios-simulator-arm64 iossimulator-arm64-xcrun
+build_tdjson_slice ios-simulator-arm64 iphonesimulator arm64
 
 xcodebuild -create-xcframework \
   -framework "$BUILD_ROOT/ios-arm64/tdjson.framework" \
-  -framework "$BUILD_ROOT/ios-arm64_x86_64-simulator/tdjson.framework" \
+  -framework "$BUILD_ROOT/ios-simulator-arm64/tdjson.framework" \
   -output "$XCFRAMEWORK"
 
 for binary in \
@@ -194,6 +188,8 @@ for binary in \
     grep " $symbol$" <<<"$symbols" >/dev/null
   done
 done
+test "$(lipo -archs "$XCFRAMEWORK/ios-arm64/tdjson.framework/tdjson" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 "
+test "$(lipo -archs "$XCFRAMEWORK/ios-arm64-simulator/tdjson.framework/tdjson" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 "
 
 (
   cd "$OUT_DIR"

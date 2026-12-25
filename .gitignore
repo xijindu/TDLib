@@ -5,4 +5,3 @@ build/
 *.dSYM/
 .DS_Store
 *.log
-__pycache__/

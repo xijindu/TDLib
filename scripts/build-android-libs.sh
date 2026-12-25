@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TD_REPO="${TD_REPO:-https://github.com/tdlib/td.git}"
 TD_COMMIT="${TD_COMMIT:-master}"
 OPENSSL_VERSION="${OPENSSL_VERSION:-3.3.2}"
-ANDROID_API="${ANDROID_API:-23}"
+ANDROID_API="${ANDROID_API:-24}"
 BUILD_ROOT="${BUILD_ROOT:-$ROOT/build/android-api$ANDROID_API}"
 OUT_DIR="$ROOT/dist"
 TD_SRC="$BUILD_ROOT/td"
@@ -74,17 +74,27 @@ build_openssl() {
     tar xzf "$BUILD_ROOT/openssl.tar.gz" -C "$src" --strip-components=1
   fi
 
-  local target="android-arm64"
-  if [[ "$abi" != "arm64-v8a" ]]; then
-    echo "error: unsupported Android ABI: $abi" >&2
-    exit 1
-  fi
+  local target extra_flag=""
+  case "$abi" in
+    arm64-v8a)
+      target="android-arm64"
+      ;;
+    armeabi-v7a)
+      target="android-arm"
+      extra_flag="-D__ARM_MAX_ARCH__=8"
+      ;;
+    *)
+      echo "error: unsupported Android ABI: $abi" >&2
+      exit 1
+      ;;
+  esac
 
   echo "==> Building OpenSSL for $abi"
   (
     cd "$src"
     make clean >/dev/null 2>&1 || true
-    ./Configure "$target" "-D__ANDROID_API__=$ANDROID_API" \
+    ./Configure "$target" -U__ANDROID_API__ "-D__ANDROID_API__=$ANDROID_API" \
+      ${extra_flag:+"$extra_flag"} \
       no-shared no-tests no-apps no-docs --libdir=lib --prefix="$prefix"
     make -j"$(getconf _NPROCESSORS_ONLN)" build_libs
     make install_dev

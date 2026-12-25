@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        abi: [arm64-v8a]
+        abi: [arm64-v8a, armeabi-v7a]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -151,7 +151,7 @@ jobs:
       - name: Cache Android native build
         uses: actions/cache@v6
         with:
-          path: build/android-api23
+          path: build/android-api24
           key: android-${{ matrix.abi }}-${{ needs.prepare.outputs.upstream_short_sha }}
 
       - name: Build tdjson Android asset
@@ -167,10 +167,113 @@ jobs:
           path: dist/android-${{ matrix.abi }}.zip
           if-no-files-found: error
 
-  # iOS and macOS builds are intentionally not part of CI: macOS hosted runners
-  # are capacity-limited on free plans and get cancelled while queued.
-  # Build them locally on a Mac with scripts/build-ios-xcframework.sh and
-  # scripts/build-desktop-lib.sh, then upload the zips to the release manually.
+  build-linux:
+    name: Linux x64
+    needs: [prepare, validate-source]
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gperf zlib1g-dev patchelf
+
+      - name: Cache Linux OpenSSL build
+        uses: actions/cache@v6
+        with:
+          path: build/desktop-linux-x64/openssl-3.3.2
+          key: linux-openssl-3.3.2
+
+      - name: Build Linux tdjson
+        env:
+          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
+          TD_BUILD_JOBS: '4'
+        run: scripts/build-desktop-lib.sh linux dist/libtdjson.so x64
+
+      - name: Package Linux asset
+        run: scripts/package-desktop-lib.sh dist/libtdjson.so linux-x64.zip dist
+
+      - name: Upload Linux asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: dist/linux-x64.zip
+          if-no-files-found: error
+
+  build-ios:
+    name: iOS XCFramework
+    needs: [prepare, validate-source]
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: brew install cmake ninja gperf
+
+      - name: Cache iOS OpenSSL build
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/ios-min15.0/ios-arm64/openssl
+            build/ios-min15.0/ios-simulator-arm64/openssl
+          key: ios-openssl-3.3.2-min15.0-arm64
+
+      - name: Build tdjson iOS asset
+        env:
+          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
+          TD_BUILD_JOBS: '2'
+        run: scripts/build-ios-xcframework.sh
+
+      - name: Upload iOS asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios
+          path: dist/ios.xcframework.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS arm64
+    needs: [prepare, validate-source]
+    if: ${{ needs.validate-source.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: brew install cmake ninja gperf
+
+      - name: Cache macOS OpenSSL build
+        uses: actions/cache@v6
+        with:
+          path: build/desktop-macos-arm64/openssl-3.3.2/arm64
+          key: macos-openssl-3.3.2-arm64-min14.0
+
+      - name: Build macOS tdjson
+        shell: bash
+        env:
+          TD_COMMIT: ${{ needs.prepare.outputs.upstream_sha }}
+          TD_BUILD_JOBS: '2'
+        run: scripts/build-desktop-lib.sh macos dist/libtdjson.dylib arm64
+
+      - name: Package macOS asset
+        shell: bash
+        run: scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-arm64.zip dist
+
+      - name: Upload macOS asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/macos-arm64.zip
+          if-no-files-found: error
 
   build-windows:
     name: Windows x64
@@ -265,7 +368,7 @@ jobs:
     name: Publish tdjson release
     # always() so that if one platform's job is cancelled, the remaining
     # completed assets are still published.
-    needs: [prepare, validate-source, build-android, build-windows]
+    needs: [prepare, validate-source, build-android, build-linux, build-ios, build-macos, build-windows]
     if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.validate_only != 'true' && github.ref == 'refs/heads/master' && needs.validate-source.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:

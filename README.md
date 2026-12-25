@@ -6,13 +6,11 @@ the unmodified upstream `tdlib/td` repository.
 | Platform | Runner | Asset | Contents |
 | --- | --- | --- | --- |
 | Android (arm64-v8a) | `ubuntu-latest` | `android-arm64-v8a.zip` | `arm64-v8a/libtdjson.so` |
+| Android (armeabi-v7a) | `ubuntu-latest` | `android-armeabi-v7a.zip` | `armeabi-v7a/libtdjson.so` |
+| Linux (x64) | `ubuntu-latest` | `linux-x64.zip` | `libtdjson.so` |
+| iOS (device arm64 + simulator arm64) | `macos-15` | `ios.xcframework.zip` | `tdjson.xcframework/` |
+| macOS (arm64) | `macos-15` | `macos-arm64.zip` | `libtdjson.dylib` |
 | Windows (x64) | `windows-2022` | `windows-x64.zip` | `tdjson.dll` |
-| iOS (device + simulator) | manual (Mac) | `ios.xcframework.zip` | `tdjson.xcframework/` |
-| macOS (universal arm64+x86_64) | manual (Mac) | `macos-universal.zip` | `libtdjson.dylib` |
-
-iOS and macOS are **not built in CI**: GitHub-hosted macOS runners are
-capacity-limited on free plans and get cancelled while queued. Build them
-locally on a Mac and upload the resulting zips to the release manually.
 
 ## Automated Builds
 
@@ -23,26 +21,10 @@ locally on a Mac and upload the resulting zips to the release manually.
 - a daily schedule
 - manual dispatch with a configurable upstream TDLib ref
 
-CI builds Android and Windows, then publishes a release tagged
+CI builds all five platforms and publishes a release tagged
 `tdlib-<version>-<upstream-sha12>` with `manifest.json` and `SHA256SUMS`.
 If a platform job fails, the `publish` job still runs and uploads whichever
 assets were produced; re-run the failed job afterwards to fill in the rest.
-
-## Manual iOS / macOS Builds
-
-On a Mac:
-
-```sh
-scripts/build-ios-xcframework.sh
-scripts/build-desktop-lib.sh macos dist/libtdjson.dylib universal
-scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-universal.zip dist
-```
-
-Then upload both zips to the matching release:
-
-```sh
-gh release upload tdlib-<version>-<sha12> dist/ios.xcframework.zip dist/macos-universal.zip
-```
 
 ## Local Builds
 
@@ -52,11 +34,20 @@ a reproducible local build.
 ### Android
 
 ```sh
-scripts/build-android-libs.sh arm64-v8a
+scripts/build-android-libs.sh arm64-v8a armeabi-v7a
 ```
 
-Writes `dist/android-arm64-v8a.zip`. Requires the Android NDK
-(`ANDROID_NDK_HOME`).
+Writes `dist/android-arm64-v8a.zip` and `dist/android-armeabi-v7a.zip`.
+Requires the Android NDK (`ANDROID_NDK_HOME`).
+
+### Linux
+
+```sh
+scripts/build-desktop-lib.sh linux dist/libtdjson.so x64
+scripts/package-desktop-lib.sh dist/libtdjson.so linux-x64.zip dist
+```
+
+Requires `cmake`, `ninja`, `gperf`, `zlib1g-dev`, and `patchelf`.
 
 ### iOS
 
@@ -64,14 +55,17 @@ Writes `dist/android-arm64-v8a.zip`. Requires the Android NDK
 scripts/build-ios-xcframework.sh
 ```
 
-Writes `dist/ios.xcframework.zip`. Requires Xcode on macOS.
+Writes `dist/ios.xcframework.zip`. Requires Xcode, `cmake`, `ninja`, and
+`gperf` on macOS.
 
 ### macOS
 
 ```sh
-scripts/build-desktop-lib.sh macos dist/libtdjson.dylib universal
-scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-universal.zip dist
+scripts/build-desktop-lib.sh macos dist/libtdjson.dylib arm64
+scripts/package-desktop-lib.sh dist/libtdjson.dylib macos-arm64.zip dist
 ```
+
+Requires Xcode, `cmake`, `ninja`, and `gperf` on an Apple Silicon Mac.
 
 ### Windows
 
@@ -81,6 +75,23 @@ scripts/package-desktop-lib.sh dist/tdjson.dll windows-x64.zip dist
 ```
 
 Requires `VCPKG_INSTALLATION_ROOT` pointing at a vcpkg checkout.
+
+## Platform Requirements
+
+| Platform | Minimum version | Notes |
+| --- | --- | --- |
+| Android | Android 7.0 (API 24) | Built with `ANDROID_API=24` |
+| iOS / iPadOS | iOS / iPadOS 15.0 | Device arm64 and simulator arm64 |
+| macOS | macOS 14.0 | arm64 (Apple Silicon) |
+| Windows | Windows 10 / 11 | x64 |
+| Linux | No explicit distribution minimum | Built in CI on Ubuntu 24.04; artifacts depend on GTK 3 and the matching glibc. Use Ubuntu 24.04 or an equivalent environment |
+
+## Build Notes
+
+Windows x64 and Linux x64 artifacts are built directly from the unmodified
+upstream TDLib source following its official CMake build flow, without
+patches. They are not covered by any automated testing commitment from the
+upstream TDLib CI.
 
 ## License
 
